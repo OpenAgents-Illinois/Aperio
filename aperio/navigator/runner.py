@@ -29,6 +29,7 @@ class NavigatorRunner:
         on_frame: callable | None = None,
         on_log: callable | None = None,
         get_correction: callable | None = None,
+        get_input: callable | None = None,
     ) -> None:
         self.package = submission_package
         self.scores = confidence_scores
@@ -38,6 +39,7 @@ class NavigatorRunner:
         self.on_frame = on_frame
         self.on_log = on_log
         self.get_correction = get_correction
+        self.get_input = get_input
         self._cdp_session = None
 
     def _log(self, msg: str) -> None:
@@ -47,7 +49,12 @@ class NavigatorRunner:
             self.on_log(msg)
 
     def _handle_screencast_frame(self, params: dict) -> None:
-        """Handle a CDP screencast frame: forward to callback and ACK."""
+        """Handle a CDP screencast frame: forward to callback, ACK, and
+        drain any queued user-input events.
+
+        All CDP calls happen here (same Playwright callback context) so
+        they are safe — Playwright's sync CDPSession is NOT thread-safe.
+        """
         if self.on_frame:
             self.on_frame(params.get("data", ""))
         if self._cdp_session:
@@ -57,6 +64,51 @@ class NavigatorRunner:
                 })
             except Exception:
                 pass
+
+        # Drain queued input events (scroll / click / key from the user)
+        if self.get_input and self._cdp_session:
+            for _ in range(20):  # process up to 20 queued events per frame
+                evt = self.get_input()
+                if evt is None:
+                    break
+                try:
+                    self._dispatch_cdp_input(evt)
+                except Exception:
+                    pass
+
+    def _dispatch_cdp_input(self, evt: dict) -> None:
+        """Translate a frontend input event into a CDP command."""
+        cdp = self._cdp_session
+        if cdp is None:
+            return
+
+        kind = evt.get("kind")
+
+        if kind == "mouse":
+            cdp.send("Input.dispatchMouseEvent", {
+                "type": evt.get("action", "mousePressed"),
+                "x": evt.get("x", 0),
+                "y": evt.get("y", 0),
+                "button": evt.get("button", "left"),
+                "clickCount": evt.get("clickCount", 1),
+            })
+
+        elif kind == "scroll":
+            cdp.send("Input.dispatchMouseEvent", {
+                "type": "mouseWheel",
+                "x": evt.get("x", 640),
+                "y": evt.get("y", 450),
+                "deltaX": evt.get("deltaX", 0),
+                "deltaY": evt.get("deltaY", 0),
+            })
+
+        elif kind == "key":
+            action = evt.get("action", "keyDown")
+            params: dict = {"type": action, "key": evt.get("key", "")}
+            text = evt.get("text", "")
+            if text and action in ("keyDown", "char"):
+                params["text"] = text
+            cdp.send("Input.dispatchKeyEvent", params)
 
     def _extract_visible_fields(self, page: Page) -> list[dict]:
         """Use Playwright to find all visible form inputs on the page."""
@@ -124,7 +176,8 @@ class NavigatorRunner:
 
         field_descriptions = []
         for i, f in enumerate(fields):
-            desc = f"Field {i}: label=\"{f['label']}\", type={f['type']}, required={f['required']}"
+            tag = f.get('tag', 'input')
+            desc = f"Field {i}: tag={tag}, label=\"{f['label']}\", type={f['type']}, required={f['required']}"
             if f['placeholder']:
                 desc += f", placeholder=\"{f['placeholder']}\""
             if f['options']:
@@ -134,6 +187,17 @@ class NavigatorRunner:
                 desc += f", current_value=\"{f['value']}\""
             field_descriptions.append(desc)
 
+        # Build rich profile context for open-ended questions
+        skills = profile.get('skills', '')
+        if isinstance(skills, list):
+            skills = ', '.join(skills)
+        experience = profile.get('experience_json', '')
+        if isinstance(experience, (dict, list)):
+            experience = json.dumps(experience)
+        education = profile.get('education_json', '')
+        if isinstance(education, (dict, list)):
+            education = json.dumps(education)
+
         prompt = f"""You are filling out a job application form. Analyze each field and decide what value to fill in.
 
 CANDIDATE PROFILE:
@@ -142,6 +206,9 @@ CANDIDATE PROFILE:
 - Phone: {profile.get('phone', 'N/A')}
 - Location: {profile.get('location', 'N/A')}
 - LinkedIn: {profile.get('linkedin_url', 'N/A')}
+- Skills: {skills or 'N/A'}
+- Experience: {(str(experience) or 'N/A')[:600]}
+- Education: {(str(education) or 'N/A')[:300]}
 
 GENERATED CONTENT:
 - Resume: {(self.package.get('resume', '') or '')[:500]}
@@ -152,11 +219,13 @@ FORM FIELDS:
 
 For each field, return a JSON array of objects with:
 - "index": the field number
-- "value": the string to fill in (empty string "" if you cannot determine a value)
-- "action": "fill" for text inputs, "select" for dropdowns, "skip" for file uploads or fields you can't fill
+- "value": the string to fill in. If the profile does not have relevant data for a field, use "No data" as the value. NEVER leave value as an empty string — always fill something.
+- "action": "fill" for text inputs/textareas, "select" for dropdowns, "skip" ONLY for file uploads
 
 Rules:
 - Match fields to profile data intelligently (e.g. "First Name" gets the first name from the full name)
+- For textarea fields (tag=textarea), write a substantive answer based on the question in the label. Use the candidate's skills, experience, and cover letter to compose a relevant 2-4 sentence response. NEVER leave a textarea empty if you can infer an answer from the profile.
+- For open-ended questions like "Why are you interested?", "Tell us about yourself", "Additional information", etc., write a thoughtful response using the candidate's background.
 - For dropdowns, pick the closest matching option value
 - For "How did you hear about us" type questions, use "LinkedIn"
 - For salary/compensation questions, write "Open to discussion"
@@ -172,6 +241,67 @@ Return ONLY the JSON array, no other text."""
         except Exception as e:
             self._log(f"  LLM mapping error: {str(e)[:200]}")
             return []
+
+    def _fill_uncovered_fields(
+        self,
+        page: Page,
+        uncovered: list[tuple[int, dict]],
+        profile: dict,
+        resume_path: str = "",
+    ) -> int:
+        """Batch-ask the LLM about fields it missed in the first pass, then fill them."""
+        llm = LLMClient()
+        skills = profile.get("skills", [])
+        if isinstance(skills, list):
+            skills = ", ".join(skills)
+
+        field_descriptions = []
+        for local_idx, (orig_idx, f) in enumerate(uncovered):
+            label = f.get("label") or f.get("placeholder") or f.get("name") or ""
+            desc = f"Field {local_idx}: label=\"{label}\", type={f.get('type', 'text')}, required={f.get('required', False)}"
+            if f.get("options"):
+                desc += f", options={[o['text'] for o in f['options'][:8]]}"
+            field_descriptions.append(desc)
+
+        prompt = f"""You are filling a job application form. These fields were not answered yet — provide a value for each one.
+
+CANDIDATE:
+- Name: {profile.get('name', '')}
+- Email: {profile.get('email', '')}
+- Phone: {profile.get('phone', '')}
+- Location: {profile.get('location', '')}
+- LinkedIn: {profile.get('linkedin_url', '')}
+- Skills: {skills}
+
+UNANSWERED FIELDS:
+{chr(10).join(field_descriptions)}
+
+Return a JSON array with one object per field:
+- "index": the field number from above
+- "value": a professional, specific answer. Use profile data where relevant. For open questions write 2-3 sentences. NEVER return empty string.
+- "action": "fill" for text/textarea, "select" for dropdowns
+
+Return ONLY the JSON array."""
+
+        filled = 0
+        try:
+            mappings = llm.complete_json(prompt)
+            if not isinstance(mappings, list):
+                return 0
+            for m in mappings:
+                local_idx = m.get("index", -1)
+                if local_idx < 0 or local_idx >= len(uncovered):
+                    continue
+                _, field = uncovered[local_idx]
+                value = m.get("value", "")
+                action = m.get("action", "fill")
+                if value and action != "skip":
+                    if self._fill_field_by_selector(page, field, value, action, resume_path=resume_path):
+                        filled += 1
+                        time.sleep(0.3)
+        except Exception as e:
+            self._log(f"  Second-pass LLM error: {str(e)[:120]}")
+        return filled
 
     def _fill_field_by_selector(self, page: Page, field: dict, value: str, action: str, resume_path: str = "") -> bool:
         """Fill a single field using its selector."""
@@ -372,6 +502,8 @@ Return ONLY the JSON array, no other text."""
                     # 6. Fill each field
                     self._log("Filling fields...")
                     page_filled = 0
+                    covered_indices: set[int] = set()
+
                     for mapping in mappings:
                         idx = mapping.get("index", -1)
                         value = mapping.get("value", "")
@@ -381,9 +513,9 @@ Return ONLY the JSON array, no other text."""
                             continue
 
                         field = fields[idx]
+                        covered_indices.add(idx)
 
                         # File upload fields: handle directly regardless of action
-                        # (LLM returns "skip" for these, but we still need to upload)
                         if field.get("type") == "file":
                             if self._fill_field_by_selector(page, field, value, action,
                                                             resume_path=profile.get("resume_path", "")):
@@ -391,14 +523,27 @@ Return ONLY the JSON array, no other text."""
                                 time.sleep(0.3)
                             continue
 
-                        # All other fields: skip if action is "skip" or value is empty
-                        if action == "skip" or not value:
+                        # Skip only explicit skip — don't drop on empty value
+                        if action == "skip":
                             continue
 
                         if self._fill_field_by_selector(page, field, value, action,
                                                         resume_path=profile.get("resume_path", "")):
                             page_filled += 1
                             time.sleep(0.3)
+
+                    # 6b. Second pass: answer any text/textarea fields the LLM missed
+                    uncovered = [
+                        (i, f) for i, f in enumerate(fields)
+                        if i not in covered_indices
+                        and f.get("type") not in ("file", "hidden", "submit", "button", "checkbox", "radio")
+                        and (f.get("label") or f.get("placeholder") or f.get("name"))
+                    ]
+                    if uncovered:
+                        self._log(f"Second pass: {len(uncovered)} uncovered field(s)...")
+                        page_filled += self._fill_uncovered_fields(
+                            page, uncovered, profile, resume_path=profile.get("resume_path", "")
+                        )
 
                     total_filled += page_filled
                     self._log(f"Filled {page_filled}/{len(fields)} fields on page {page_num}")
