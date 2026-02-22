@@ -8,9 +8,20 @@ export default function ProfileSetup() {
   })
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [pendingFile, setPendingFile] = useState<File | null>(null)
 
   const handleChange = (field: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm(prev => ({ ...prev, [field]: e.target.value }))
+  }
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) {
+      setPendingFile(file)
+      setUploadedFileName(file.name)
+    }
   }
 
   const handleSave = async () => {
@@ -21,12 +32,17 @@ export default function ProfileSetup() {
         ...rest,
         skills: form.skills.split(',').map((s: string) => s.trim()).filter(Boolean),
       })
-      if (resume_path && created?.id) {
+      if (pendingFile && created?.id) {
+        setUploading(true)
+        await profilesApi.uploadResume(created.id, pendingFile)
+        setUploading(false)
+      } else if (resume_path && created?.id) {
         await profilesApi.setResumePath(created.id, resume_path)
       }
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
     } catch (err: any) {
+      setUploading(false)
       setSaveError(err?.response?.data?.detail || 'Failed to save profile. Check your resume path.')
     }
   }
@@ -50,7 +66,6 @@ export default function ProfileSetup() {
             { label: 'Location (City, State)', field: 'location', type: 'text', placeholder: 'San Francisco, CA' },
             { label: 'LinkedIn URL', field: 'linkedin_url', type: 'url', placeholder: 'https://linkedin.com/in/...' },
             { label: 'Skills (comma-separated)', field: 'skills', type: 'text', placeholder: 'Python, SQL, FastAPI' },
-            { label: 'Resume File Path', field: 'resume_path', type: 'text', placeholder: '/Users/you/Documents/resume.pdf' },
           ].map(({ label, field, type, placeholder }) => (
             <div key={field}>
               <label className={labelClass}>{label}</label>
@@ -58,6 +73,34 @@ export default function ProfileSetup() {
                 placeholder={placeholder} className={inputClass} />
             </div>
           ))}
+
+          {/* Resume upload */}
+          <div>
+            <label className={labelClass}>Resume</label>
+            <div className="flex items-center gap-3">
+              <label className="cursor-pointer flex items-center gap-2 bg-slate-50 border border-slate-200 hover:border-indigo-400 text-slate-700 text-sm px-4 py-2.5 rounded-lg transition-colors">
+                <svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
+                {uploadedFileName ? uploadedFileName : 'Choose file (PDF or DOCX)'}
+                <input type="file" accept=".pdf,.docx" className="hidden" onChange={handleFileChange} />
+              </label>
+              {uploadedFileName && (
+                <button onClick={() => { setPendingFile(null); setUploadedFileName(null) }}
+                  className="text-xs text-slate-400 hover:text-red-500 transition-colors">
+                  Remove
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 mt-1">Or paste a local file path below</p>
+          </div>
+
+          {/* Resume path fallback */}
+          <div>
+            <label className={labelClass}>Resume File Path</label>
+            <input type="text" value={(form as any).resume_path} onChange={handleChange('resume_path')}
+              placeholder="/Users/you/Documents/resume.pdf" className={inputClass} />
+          </div>
 
           <div>
             <label className={labelClass}>Work Preference</label>
@@ -70,9 +113,9 @@ export default function ProfileSetup() {
             </select>
           </div>
 
-          <button onClick={handleSave}
-            className="w-full bg-[#E8503A] hover:bg-[#d4442f] text-white py-2.5 rounded-lg text-sm font-medium transition-colors shadow-sm mt-2">
-            Save Profile
+          <button onClick={handleSave} disabled={uploading}
+            className="w-full bg-[#E8503A] hover:bg-[#d4442f] disabled:opacity-50 text-white py-2.5 rounded-lg text-sm font-medium transition-colors shadow-sm mt-2">
+            {uploading ? 'Uploading...' : 'Save Profile'}
           </button>
 
           {saved && (

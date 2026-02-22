@@ -8,6 +8,13 @@ export const profilesApi = {
   update: (id: number, data: any) => api.put(`/profiles/${id}`, data).then(r => r.data),
   setResumePath: (id: number, resumePath: string) =>
     api.put(`/profiles/${id}/resume-path`, { resume_path: resumePath }).then(r => r.data),
+  uploadResume: (id: number, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post(`/profiles/${id}/resume`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }).then(r => r.data)
+  },
 }
 
 export const applicationsApi = {
