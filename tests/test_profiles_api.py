@@ -76,3 +76,10 @@ def test_list_profiles(client):
     assert len(data) == 2
     names = {p["name"] for p in data}
     assert names == {"Alice", "Bob"}
+
+
+def test_resume_path_in_profile_response(client):
+    resp = client.post("/api/profiles", json={"name": "Jane"})
+    assert resp.status_code == 201
+    assert "resume_path" in resp.json()
+    assert resp.json()["resume_path"] is None

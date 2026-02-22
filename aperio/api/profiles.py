@@ -41,6 +41,7 @@ class ProfileCreate(BaseModel):
     skills: Optional[list[str]] = None
     certifications_json: Optional[list] = None
     preferences_json: Optional[dict] = None
+    resume_path: Optional[str] = None
 
 
 class ProfileUpdate(BaseModel):
@@ -55,6 +56,7 @@ class ProfileUpdate(BaseModel):
     skills: Optional[list[str]] = None
     certifications_json: Optional[list] = None
     preferences_json: Optional[dict] = None
+    resume_path: Optional[str] = None
 
 
 class ProfileOut(BaseModel):
@@ -70,6 +72,7 @@ class ProfileOut(BaseModel):
     skills: Optional[list[str]] = None
     certifications_json: Optional[list] = None
     preferences_json: Optional[dict] = None
+    resume_path: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
