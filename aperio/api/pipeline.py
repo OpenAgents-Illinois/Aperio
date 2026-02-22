@@ -1,5 +1,6 @@
 """Pipeline API -- run the agent graph and approve submissions."""
 
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from aperio.agents.graph import run_pipeline
 from aperio.database import Application, Job, Profile, SessionLocal
+from aperio.navigator.runner import NavigatorRunner
 
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 
@@ -76,6 +78,7 @@ def run(payload: RunRequest, db: Session = Depends(get_db)):
         "experience_json": profile.experience_json,
         "education_json": profile.education_json,
         "preferences_json": profile.preferences_json,
+        "resume_path": profile.resume_path or "",
     }
 
     try:
@@ -113,21 +116,72 @@ def approve(
     body: ApproveRequest,
     db: Session = Depends(get_db),
 ):
-    """Approve a previewing application and mark it as submitted.
-
-    Accepts optional human overrides that are stored alongside the
-    original submission package.
-    """
+    """Approve a previewing application, launch the Navigator to fill the
+    form on the ATS site, and mark as submitted."""
     application = (
         db.query(Application).filter(Application.id == app_id).first()
     )
     if not application:
         raise HTTPException(status_code=404, detail="Application not found")
 
+    job = db.query(Job).filter(Job.id == application.job_id).first()
+    profile = db.query(Profile).filter(Profile.id == application.profile_id).first()
+
     human_overrides = body.model_dump(exclude_none=True)
     application.human_overrides_json = human_overrides
+
+    # Merge overrides into submission package
+    pkg = dict(application.submission_package_json or {})
+    if human_overrides.get("resume_tailored"):
+        pkg["resume"] = human_overrides["resume_tailored"]
+    if human_overrides.get("cover_letter"):
+        pkg["cover_letter"] = human_overrides["cover_letter"]
+    if human_overrides.get("ats_answers"):
+        pkg.setdefault("ats_answers", {}).update(human_overrides["ats_answers"])
+
+    # Build profile dict for Navigator field mapping
+    profile_dict = {}
+    if profile:
+        profile_dict = {
+            "name": profile.name,
+            "email": profile.email,
+            "phone": profile.phone,
+            "location": profile.location,
+            "linkedin_url": profile.linkedin_url,
+            "resume_path": profile.resume_path or "",
+        }
+
+    # Mark as submitted immediately so the UI updates
     application.status = "submitted"
     application.submitted_at = datetime.now(timezone.utc)
     db.commit()
 
-    return {"status": "submitted", "application_id": app_id}
+    # Launch Navigator in a background thread so the API responds instantly
+    # and the user sees a Chrome window pop up alongside the UI
+    job_url = job.url if job else ""
+
+    def _run_navigator():
+        runner = NavigatorRunner(
+            submission_package=pkg,
+            confidence_scores=dict(application.confidence_report_json or {}),
+            job_url=job_url,
+        )
+        nav_result = runner.run(profile=profile_dict, headless=False)
+
+        # Save the navigator log back to the DB
+        nav_db = SessionLocal()
+        try:
+            app_record = nav_db.query(Application).filter(Application.id == app_id).first()
+            if app_record:
+                app_record.notes = "\n".join(nav_result.get("log", []))
+                nav_db.commit()
+        finally:
+            nav_db.close()
+
+    thread = threading.Thread(target=_run_navigator, daemon=True)
+    thread.start()
+
+    return {
+        "status": "submitted",
+        "application_id": app_id,
+    }
