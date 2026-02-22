@@ -6,6 +6,8 @@ export const profilesApi = {
   create: (data: any) => api.post('/profiles', data).then(r => r.data),
   get: (id: number) => api.get(`/profiles/${id}`).then(r => r.data),
   update: (id: number, data: any) => api.put(`/profiles/${id}`, data).then(r => r.data),
+  setResumePath: (id: number, resumePath: string) =>
+    api.put(`/profiles/${id}/resume-path`, { resume_path: resumePath }).then(r => r.data),
 }
 
 export const applicationsApi = {
