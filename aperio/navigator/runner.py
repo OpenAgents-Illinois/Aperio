@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import time
@@ -24,12 +26,37 @@ class NavigatorRunner:
         submission_package: dict,
         confidence_scores: dict,
         job_url: str,
+        on_frame: callable | None = None,
+        on_log: callable | None = None,
+        get_correction: callable | None = None,
     ) -> None:
         self.package = submission_package
         self.scores = confidence_scores
         self.job_url = job_url
         self.pause_reason: str | None = None
         self.log: list[str] = []
+        self.on_frame = on_frame
+        self.on_log = on_log
+        self.get_correction = get_correction
+        self._cdp_session = None
+
+    def _log(self, msg: str) -> None:
+        """Append to internal log and forward to on_log callback if set."""
+        self.log.append(msg)
+        if self.on_log:
+            self.on_log(msg)
+
+    def _handle_screencast_frame(self, params: dict) -> None:
+        """Handle a CDP screencast frame: forward to callback and ACK."""
+        if self.on_frame:
+            self.on_frame(params.get("data", ""))
+        if self._cdp_session:
+            try:
+                self._cdp_session.send("Page.screencastFrameAck", {
+                    "sessionId": params.get("sessionId", 0),
+                })
+            except Exception:
+                pass
 
     def _extract_visible_fields(self, page: Page) -> list[dict]:
         """Use Playwright to find all visible form inputs on the page."""
@@ -143,7 +170,7 @@ Return ONLY the JSON array, no other text."""
             result = llm.complete_json(prompt)
             return result if isinstance(result, list) else []
         except Exception as e:
-            self.log.append(f"  LLM mapping error: {str(e)[:200]}")
+            self._log(f"  LLM mapping error: {str(e)[:200]}")
             return []
 
     def _fill_field_by_selector(self, page: Page, field: dict, value: str, action: str, resume_path: str = "") -> bool:
@@ -157,9 +184,9 @@ Return ONLY the JSON array, no other text."""
                     f"#{field['id']}" if field.get("id") else f"[name=\"{field['name']}\"]"
                 )
                 page.set_input_files(selector, resume_path)
-                self.log.append(f"    Uploaded resume to '{label}': {resume_path}")
+                self._log(f"    Uploaded resume to '{label}': {resume_path}")
                 return True
-            self.log.append(f"    Skipped file (no resume_path): {label}")
+            self._log(f"    Skipped file (no resume_path): {label}")
             return False
 
         if action == "skip" or not value:
@@ -174,7 +201,7 @@ Return ONLY the JSON array, no other text."""
             elif field.get("name"):
                 selector = f"[name=\"{field['name']}\"]"
             else:
-                self.log.append(f"    No selector for: {label}")
+                self._log(f"    No selector for: {label}")
                 return False
 
         try:
@@ -184,7 +211,7 @@ Return ONLY the JSON array, no other text."""
                 if label:
                     el = page.get_by_label(label).first
                 if not el:
-                    self.log.append(f"    Element not found: {label} ({selector})")
+                    self._log(f"    Element not found: {label} ({selector})")
                     return False
 
             if action == "select" and field.get("options"):
@@ -199,17 +226,17 @@ Return ONLY the JSON array, no other text."""
                     page.select_option(selector, value=best)
                 else:
                     page.select_option(selector, index=1)  # Pick first non-empty
-                self.log.append(f"    Selected '{label}' = {value[:60]}")
+                self._log(f"    Selected '{label}' = {value[:60]}")
             else:
                 # Clear and type (more realistic than fill)
                 el.click()
                 el.fill("")
                 el.type(value, delay=30)
-                self.log.append(f"    Typed '{label}' = {value[:60]}{'...' if len(value) > 60 else ''}")
+                self._log(f"    Typed '{label}' = {value[:60]}{'...' if len(value) > 60 else ''}")
 
             return True
         except Exception as e:
-            self.log.append(f"    Error on '{label}': {str(e)[:120]}")
+            self._log(f"    Error on '{label}': {str(e)[:120]}")
             return False
 
     def check_pause_signals(self, page: Page) -> str | None:
@@ -240,7 +267,7 @@ Return ONLY the JSON array, no other text."""
         6. Handle multi-page forms (click Next and repeat)
         """
         self.log = []
-        self.log.append(f"Launching browser...")
+        self._log(f"Launching browser...")
 
         with sync_playwright() as p:
             browser = p.chromium.launch(
@@ -257,24 +284,36 @@ Return ONLY the JSON array, no other text."""
             )
             page = context.new_page()
 
+            # Start CDP screencast if a frame callback is registered
+            if self.on_frame:
+                self._cdp_session = context.new_cdp_session(page)
+                self._cdp_session.on("Page.screencastFrame", self._handle_screencast_frame)
+                self._cdp_session.send("Page.startScreencast", {
+                    "format": "jpeg",
+                    "quality": 60,
+                    "maxWidth": 1280,
+                    "maxHeight": 900,
+                    "everyNthFrame": 2,
+                })
+
             try:
                 # --- Step 1: Navigate ---
-                self.log.append(f"Navigating to {self.job_url}...")
+                self._log(f"Navigating to {self.job_url}...")
                 page.goto(self.job_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_load_state("networkidle", timeout=10000)
                 time.sleep(2)
-                self.log.append(f"Page loaded: {page.title()}")
+                self._log(f"Page loaded: {page.title()}")
 
                 # --- Step 2: Check for pause signals (visible text only) ---
                 pause = self.check_pause_signals(page)
                 if pause:
                     self.pause_reason = pause
-                    self.log.append(f"PAUSED: {pause}")
+                    self._log(f"PAUSED: {pause}")
                     time.sleep(60)
                     return {"success": False, "log": self.log, "pause_reason": pause}
 
                 # --- Step 3: Find and click Apply button ---
-                self.log.append("Looking for Apply button...")
+                self._log("Looking for Apply button...")
                 apply_selectors = [
                     "a:has-text('Apply')",
                     "button:has-text('Apply')",
@@ -292,7 +331,7 @@ Return ONLY the JSON array, no other text."""
                         btn = page.query_selector(sel)
                         if btn and btn.is_visible():
                             btn.click()
-                            self.log.append(f"Clicked: {sel}")
+                            self._log(f"Clicked: {sel}")
                             clicked_apply = True
                             page.wait_for_load_state("networkidle", timeout=10000)
                             time.sleep(3)
@@ -301,7 +340,7 @@ Return ONLY the JSON array, no other text."""
                         continue
 
                 if not clicked_apply:
-                    self.log.append("No Apply button found — assuming form is already visible")
+                    self._log("No Apply button found — assuming form is already visible")
 
                 # --- Step 4-6: Perception-action loop for multi-page forms ---
                 total_filled = 0
@@ -309,29 +348,29 @@ Return ONLY the JSON array, no other text."""
                 max_pages = 5
 
                 for page_num in range(1, max_pages + 1):
-                    self.log.append(f"\n--- Page {page_num} ---")
+                    self._log(f"\n--- Page {page_num} ---")
 
                     # 4. Extract visible form fields from live DOM
-                    self.log.append("Scanning page for form fields...")
+                    self._log("Scanning page for form fields...")
                     fields = self._extract_visible_fields(page)
-                    self.log.append(f"Found {len(fields)} visible fields:")
+                    self._log(f"Found {len(fields)} visible fields:")
                     for f in fields:
                         req = " *" if f["required"] else ""
-                        self.log.append(f"  [{f['type']}] {f['label'] or f['name'] or f['placeholder'] or '(unlabeled)'}{req}")
+                        self._log(f"  [{f['type']}] {f['label'] or f['name'] or f['placeholder'] or '(unlabeled)'}{req}")
 
                     if not fields:
-                        self.log.append("No form fields found on this page.")
+                        self._log("No form fields found on this page.")
                         break
 
                     total_fields += len(fields)
 
                     # 5. Ask LLM to map profile data to fields
-                    self.log.append("Asking LLM to map your profile to form fields...")
+                    self._log("Asking LLM to map your profile to form fields...")
                     mappings = self._ask_llm_for_mapping(fields, profile)
-                    self.log.append(f"LLM returned {len(mappings)} mappings")
+                    self._log(f"LLM returned {len(mappings)} mappings")
 
                     # 6. Fill each field
-                    self.log.append("Filling fields...")
+                    self._log("Filling fields...")
                     page_filled = 0
                     for mapping in mappings:
                         idx = mapping.get("index", -1)
@@ -362,7 +401,13 @@ Return ONLY the JSON array, no other text."""
                             time.sleep(0.3)
 
                     total_filled += page_filled
-                    self.log.append(f"Filled {page_filled}/{len(fields)} fields on page {page_num}")
+                    self._log(f"Filled {page_filled}/{len(fields)} fields on page {page_num}")
+
+                    # Check for user corrections before moving on
+                    if self.get_correction:
+                        correction = self.get_correction()
+                        if correction:
+                            self._log(f"User correction received: {correction}")
 
                     # Look for Next/Continue button
                     next_btn = None
@@ -383,17 +428,17 @@ Return ONLY the JSON array, no other text."""
                             continue
 
                     if next_btn:
-                        self.log.append("Clicking Next to go to next page...")
+                        self._log("Clicking Next to go to next page...")
                         next_btn.click()
                         page.wait_for_load_state("networkidle", timeout=10000)
                         time.sleep(2)
                     else:
-                        self.log.append("No Next button — this appears to be the last page.")
+                        self._log("No Next button — this appears to be the last page.")
                         break
 
                 # --- Done: keep browser open for review ---
-                self.log.append(f"\nDone! Filled {total_filled}/{total_fields} fields total.")
-                self.log.append("Browser will stay open for 45 seconds so you can review and submit manually.")
+                self._log(f"\nDone! Filled {total_filled}/{total_fields} fields total.")
+                self._log("Browser will stay open for 45 seconds so you can review and submit manually.")
                 time.sleep(45)
 
                 return {
@@ -405,7 +450,7 @@ Return ONLY the JSON array, no other text."""
                 }
 
             except Exception as e:
-                self.log.append(f"Error: {str(e)}")
+                self._log(f"Error: {str(e)}")
                 time.sleep(10)
                 return {
                     "success": False,

@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from aperio.api.router import router
+from aperio.api.ws import router as ws_router
 from aperio.database import init_db
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -34,6 +35,7 @@ app.add_middleware(
 )
 
 app.include_router(router, prefix="/api")
+app.include_router(ws_router)
 
 if os.path.exists(STATIC_DIR):
     app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")

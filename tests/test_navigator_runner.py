@@ -88,3 +88,39 @@ def test_fill_field_uploads_file_when_resume_path_set(tmp_path):
                                              resume_path=resume_path)
     mock_page.set_input_files.assert_called_once_with("#resume", resume_path)
     assert result is True
+
+
+def test_navigator_accepts_frame_callback():
+    frames = []
+    runner = NavigatorRunner(
+        submission_package={"resume": "test"},
+        confidence_scores={},
+        job_url="https://example.com",
+        on_frame=lambda data: frames.append(data),
+        on_log=lambda msg: None,
+    )
+    assert runner.on_frame is not None
+    assert runner.on_log is not None
+
+
+def test_navigator_accepts_correction_fn():
+    runner = NavigatorRunner(
+        submission_package={},
+        confidence_scores={},
+        job_url="https://example.com",
+        get_correction=lambda: None,
+    )
+    assert runner.get_correction is not None
+
+
+def test_navigator_log_calls_callback():
+    logs = []
+    runner = NavigatorRunner(
+        submission_package={},
+        confidence_scores={},
+        job_url="https://example.com",
+        on_log=lambda msg: logs.append(msg),
+    )
+    runner._log("test message")
+    assert "test message" in runner.log
+    assert "test message" in logs
