@@ -94,6 +94,9 @@ def test_set_resume_path_valid(client, tmp_path):
     assert resp2.status_code == 200
     assert resp2.json()["resume_path"] == str(resume)
 
+    resp3 = client.get(f"/api/profiles/{pid}")
+    assert resp3.json()["resume_path"] == str(resume)
+
 
 def test_set_resume_path_file_not_found(client):
     resp = client.post("/api/profiles", json={"name": "Jane"})

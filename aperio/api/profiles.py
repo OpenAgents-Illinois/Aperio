@@ -132,14 +132,14 @@ def set_resume_path(
     profile_id: int, body: ResumePathUpdate, db: Session = Depends(get_db)
 ):
     """Set the path to the user's resume file on disk."""
+    profile = db.get(Profile, profile_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Profile not found")
     if not os.path.isfile(body.resume_path):
         raise HTTPException(
             status_code=400,
             detail=f"File not found at path: {body.resume_path}",
         )
-    profile = db.get(Profile, profile_id)
-    if profile is None:
-        raise HTTPException(status_code=404, detail="Profile not found")
     profile.resume_path = body.resume_path
     db.commit()
     db.refresh(profile)
