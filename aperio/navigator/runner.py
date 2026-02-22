@@ -340,10 +340,22 @@ Return ONLY the JSON array, no other text."""
 
                         if idx < 0 or idx >= len(fields):
                             continue
+
+                        field = fields[idx]
+
+                        # File upload fields: handle directly regardless of action
+                        # (LLM returns "skip" for these, but we still need to upload)
+                        if field.get("type") == "file":
+                            if self._fill_field_by_selector(page, field, value, action,
+                                                            resume_path=profile.get("resume_path", "")):
+                                page_filled += 1
+                                time.sleep(0.3)
+                            continue
+
+                        # All other fields: skip if action is "skip" or value is empty
                         if action == "skip" or not value:
                             continue
 
-                        field = fields[idx]
                         if self._fill_field_by_selector(page, field, value, action,
                                                         resume_path=profile.get("resume_path", "")):
                             page_filled += 1
