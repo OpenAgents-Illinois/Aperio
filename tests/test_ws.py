@@ -1,7 +1,11 @@
 """Tests for WebSocket endpoint -- session lifecycle and message handling."""
 
+import time
+from unittest.mock import MagicMock, patch
+
 from fastapi.testclient import TestClient
 
+from aperio.database import Base, Profile, SessionLocal, engine
 from aperio.main import app
 from aperio.session_manager import SessionManager
 
@@ -91,12 +95,13 @@ def test_ws_correction_message_returns_log_confirmation():
 # ---------------------------------------------------------------------------
 def test_ws_start_message_returns_running_status():
     """Sending 'start' should respond with status=running."""
-    with client.websocket_connect("/ws/session/new") as ws:
-        ws.receive_json()  # consume session_created
-        ws.send_json({"type": "start"})
-        msg = ws.receive_json()
-        assert msg["type"] == "status"
-        assert msg["state"] == "running"
+    with patch("aperio.api.ws.run_session"):
+        with client.websocket_connect("/ws/session/new") as ws:
+            ws.receive_json()  # consume session_created
+            ws.send_json({"type": "start"})
+            msg = ws.receive_json()
+            assert msg["type"] == "status"
+            assert msg["state"] == "running"
 
 
 # ---------------------------------------------------------------------------
@@ -141,3 +146,125 @@ def test_ws_connection_tracked_during_session():
 
     # After disconnect the entry should be cleaned up
     assert get_connection(sid) is None
+
+
+# ---------------------------------------------------------------------------
+# Message type: start (full pipeline integration)
+# ---------------------------------------------------------------------------
+def test_ws_start_creates_job_and_runs_pipeline():
+    """Sending start with url + profile_id should create a Job, run the
+    agent pipeline in a background thread, and invoke the Navigator.
+
+    Note: The TestClient uses a synchronous transport, so messages sent
+    from the background thread via ``asyncio.run_coroutine_threadsafe``
+    will not arrive at the test WebSocket.  We verify correctness through
+    mock assertions and database state instead.
+    """
+    # Reset tables to a known state and seed a profile
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    db = SessionLocal()
+    profile = Profile(name="Test User", email="test@test.com")
+    db.add(profile)
+    db.commit()
+    pid = profile.id
+    db.close()
+
+    with patch("aperio.api.ws.run_pipeline") as mock_pipeline, \
+         patch("aperio.api.ws.NavigatorRunner") as MockNavRunner:
+
+        mock_pipeline.return_value = {
+            "submission_package": {"resume": "tailored resume"},
+            "confidence_scores": {"overall": 0.9},
+            "resume_tailored": "tailored resume text",
+            "cover_letter": "cover letter text",
+        }
+        mock_nav_instance = MagicMock()
+        mock_nav_instance.run.return_value = {
+            "success": True,
+            "log": ["Navigated", "Done"],
+        }
+        MockNavRunner.return_value = mock_nav_instance
+
+        with client.websocket_connect("/ws/session/new") as ws:
+            created = ws.receive_json()
+            assert created["type"] == "session_created"
+
+            ws.send_json({
+                "type": "start",
+                "url": "https://example.com/jobs/1",
+                "profile_id": pid,
+            })
+
+            # The immediate response is status=running
+            status_msg = ws.receive_json()
+            assert status_msg["type"] == "status"
+            assert status_msg["state"] == "running"
+
+        # Give the background thread time to complete after WS closes
+        time.sleep(1.5)
+
+        # Verify the pipeline was called with the correct job URL
+        mock_pipeline.assert_called_once()
+        call_kwargs = mock_pipeline.call_args
+        assert call_kwargs[1]["job_url"] == "https://example.com/jobs/1"
+
+        # Verify NavigatorRunner was instantiated and run() was called
+        MockNavRunner.assert_called_once()
+        mock_nav_instance.run.assert_called_once()
+
+        # Verify DB state: a Job and Application should exist
+        db = SessionLocal()
+        from aperio.database import Application, Job
+        jobs = db.query(Job).all()
+        assert len(jobs) >= 1
+        assert jobs[-1].url == "https://example.com/jobs/1"
+
+        apps = db.query(Application).all()
+        assert len(apps) >= 1
+        latest_app = apps[-1]
+        assert latest_app.status == "completed"
+        assert latest_app.resume_version == "tailored resume text"
+        assert latest_app.cover_letter_version == "cover letter text"
+        db.close()
+
+
+def test_ws_start_with_missing_profile_sets_error_status():
+    """If the profile_id does not exist, run_session should set status to
+    error on the session manager."""
+    # Reset tables -- no profile seeded
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    with client.websocket_connect("/ws/session/new") as ws:
+        created = ws.receive_json()
+        sid = created["session_id"]
+        assert created["type"] == "session_created"
+
+        ws.send_json({
+            "type": "start",
+            "url": "https://example.com/jobs/1",
+            "profile_id": 9999,
+        })
+
+        # Immediate response is status=running
+        status_msg = ws.receive_json()
+        assert status_msg["type"] == "status"
+        assert status_msg["state"] == "running"
+
+    # Give the background thread time to hit the missing-profile path
+    time.sleep(0.5)
+
+    # The session status should have been set to "error" by run_session
+    from aperio.session_manager import session_manager
+    session = session_manager.get(sid)
+    assert session is not None
+    assert session.status == "error"
+
+    # A Job record should have been created (it happens before the profile lookup)
+    db = SessionLocal()
+    from aperio.database import Job
+    jobs = db.query(Job).all()
+    assert any(j.url == "https://example.com/jobs/1" for j in jobs)
+    db.close()
