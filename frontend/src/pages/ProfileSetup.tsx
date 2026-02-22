@@ -7,22 +7,28 @@ export default function ProfileSetup() {
     skills: '', resume_path: '', preferences_json: { salary: '', remote_type: 'hybrid' },
   })
   const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const handleChange = (field: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm(prev => ({ ...prev, [field]: e.target.value }))
   }
 
   const handleSave = async () => {
-    const { resume_path, ...rest } = form as any
-    const created = await profilesApi.create({
-      ...rest,
-      skills: form.skills.split(',').map((s: string) => s.trim()).filter(Boolean),
-    })
-    if (resume_path && created?.id) {
-      await profilesApi.setResumePath(created.id, resume_path)
+    setSaveError(null)
+    try {
+      const { resume_path, ...rest } = form as any
+      const created = await profilesApi.create({
+        ...rest,
+        skills: form.skills.split(',').map((s: string) => s.trim()).filter(Boolean),
+      })
+      if (resume_path && created?.id) {
+        await profilesApi.setResumePath(created.id, resume_path)
+      }
+      setSaved(true)
+      setTimeout(() => setSaved(false), 3000)
+    } catch (err: any) {
+      setSaveError(err?.response?.data?.detail || 'Failed to save profile. Check your resume path.')
     }
-    setSaved(true)
-    setTimeout(() => setSaved(false), 3000)
   }
 
   const inputClass = "w-full bg-white border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 transition-colors"
@@ -75,6 +81,15 @@ export default function ProfileSetup() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
               </svg>
               Profile saved successfully.
+            </div>
+          )}
+
+          {saveError && (
+            <div className="flex items-center gap-2 text-red-500 text-sm justify-center">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+              {saveError}
             </div>
           )}
         </div>
