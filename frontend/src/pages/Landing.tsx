@@ -179,7 +179,7 @@ export default function Landing() {
             <a href="#faq" className="hover:text-black transition-colors">FAQ</a>
           </div>
           <Link
-            to="/dashboard"
+            to="/app"
             className="text-[13px] font-medium px-5 py-2 rounded text-white transition-colors hover:opacity-90"
             style={{ background: accent }}
           >
@@ -230,7 +230,7 @@ export default function Landing() {
           <Reveal delay={400}>
             <div className="flex justify-center gap-4 mb-5">
               <Link
-                to="/dashboard"
+                to="/app"
                 className="px-8 py-4 rounded text-white font-semibold text-[15px] transition-all hover:opacity-90 hover:-translate-y-0.5"
                 style={{ background: accent }}
               >
@@ -421,7 +421,7 @@ export default function Landing() {
             </p>
             <div className="flex justify-center gap-4 mb-4">
               <Link
-                to="/dashboard"
+                to="/app"
                 className="px-10 py-4 rounded text-white font-semibold text-[15px] transition-all hover:opacity-90 hover:-translate-y-0.5"
                 style={{ background: accent }}
               >
