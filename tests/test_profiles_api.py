@@ -83,3 +83,28 @@ def test_resume_path_in_profile_response(client):
     assert resp.status_code == 201
     assert "resume_path" in resp.json()
     assert resp.json()["resume_path"] is None
+
+
+def test_set_resume_path_valid(client, tmp_path):
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"fake pdf")
+    resp = client.post("/api/profiles", json={"name": "Jane"})
+    pid = resp.json()["id"]
+    resp2 = client.put(f"/api/profiles/{pid}/resume-path", json={"resume_path": str(resume)})
+    assert resp2.status_code == 200
+    assert resp2.json()["resume_path"] == str(resume)
+
+
+def test_set_resume_path_file_not_found(client):
+    resp = client.post("/api/profiles", json={"name": "Jane"})
+    pid = resp.json()["id"]
+    resp2 = client.put(f"/api/profiles/{pid}/resume-path", json={"resume_path": "/does/not/exist.pdf"})
+    assert resp2.status_code == 400
+    assert "not found" in resp2.json()["detail"].lower()
+
+
+def test_set_resume_path_nonexistent_profile(client, tmp_path):
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"fake pdf")
+    resp = client.put("/api/profiles/99999/resume-path", json={"resume_path": str(resume)})
+    assert resp.status_code == 404

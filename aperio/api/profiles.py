@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from typing import Optional
 
@@ -57,6 +58,10 @@ class ProfileUpdate(BaseModel):
     certifications_json: Optional[list] = None
     preferences_json: Optional[dict] = None
     resume_path: Optional[str] = None
+
+
+class ResumePathUpdate(BaseModel):
+    resume_path: str
 
 
 class ProfileOut(BaseModel):
@@ -117,6 +122,25 @@ def update_profile(
         raise HTTPException(status_code=404, detail="Profile not found")
     for key, value in body.model_dump(exclude_none=True).items():
         setattr(profile, key, value)
+    db.commit()
+    db.refresh(profile)
+    return profile
+
+
+@router.put("/{profile_id}/resume-path", response_model=ProfileOut)
+def set_resume_path(
+    profile_id: int, body: ResumePathUpdate, db: Session = Depends(get_db)
+):
+    """Set the path to the user's resume file on disk."""
+    if not os.path.isfile(body.resume_path):
+        raise HTTPException(
+            status_code=400,
+            detail=f"File not found at path: {body.resume_path}",
+        )
+    profile = db.get(Profile, profile_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    profile.resume_path = body.resume_path
     db.commit()
     db.refresh(profile)
     return profile
