@@ -1,0 +1,78 @@
+"""Tests for the Profile CRUD API."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from aperio.database import Base, engine, init_db
+from aperio.main import app
+
+
+@pytest.fixture(autouse=True)
+def _reset_db():
+    """Drop and recreate all tables for each test."""
+    Base.metadata.drop_all(bind=engine)
+    init_db()
+
+
+@pytest.fixture()
+def client():
+    """Provide a TestClient with lifespan events enabled."""
+    with TestClient(app) as c:
+        yield c
+
+
+def test_create_and_get_profile(client):
+    resp = client.post(
+        "/api/profiles",
+        json={
+            "name": "Jane Doe",
+            "email": "jane@example.com",
+            "skills": ["Python", "SQL"],
+        },
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["id"] is not None
+    assert data["name"] == "Jane Doe"
+    assert data["email"] == "jane@example.com"
+    assert data["skills"] == ["Python", "SQL"]
+
+    resp2 = client.get(f"/api/profiles/{data['id']}")
+    assert resp2.status_code == 200
+    assert resp2.json()["name"] == "Jane Doe"
+
+
+def test_update_profile(client):
+    resp = client.post("/api/profiles", json={"name": "Bob"})
+    assert resp.status_code == 201
+    pid = resp.json()["id"]
+
+    resp2 = client.put(
+        f"/api/profiles/{pid}",
+        json={"name": "Robert", "skills": ["Go"]},
+    )
+    assert resp2.status_code == 200
+    assert resp2.json()["name"] == "Robert"
+    assert resp2.json()["skills"] == ["Go"]
+
+
+def test_get_nonexistent_profile(client):
+    resp = client.get("/api/profiles/99999")
+    assert resp.status_code == 404
+
+
+def test_update_nonexistent_profile(client):
+    resp = client.put("/api/profiles/99999", json={"name": "Ghost"})
+    assert resp.status_code == 404
+
+
+def test_list_profiles(client):
+    client.post("/api/profiles", json={"name": "Alice"})
+    client.post("/api/profiles", json={"name": "Bob"})
+
+    resp = client.get("/api/profiles")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data) == 2
+    names = {p["name"] for p in data}
+    assert names == {"Alice", "Bob"}
