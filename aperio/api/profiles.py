@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import shutil
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
+from aperio.config import settings
 
 from aperio.database import Profile, SessionLocal
 
@@ -141,6 +144,38 @@ def set_resume_path(
             detail=f"File not found at path: {body.resume_path}",
         )
     profile.resume_path = body.resume_path
+    db.commit()
+    db.refresh(profile)
+    return profile
+
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx"}
+
+
+@router.post("/{profile_id}/resume", response_model=ProfileOut)
+def upload_resume(
+    profile_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Upload a resume file (PDF or DOCX). Saves to disk and updates profile.resume_path."""
+    profile = db.get(Profile, profile_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Profile not found")
+
+    _, ext = os.path.splitext(file.filename or "")
+    if ext.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid file type '{ext}'. Only PDF and DOCX are accepted.",
+        )
+
+    os.makedirs(settings.resumes_dir, exist_ok=True)
+    dest = os.path.join(settings.resumes_dir, f"profile_{profile_id}_{file.filename}")
+    with open(dest, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    profile.resume_path = os.path.abspath(dest)
     db.commit()
     db.refresh(profile)
     return profile

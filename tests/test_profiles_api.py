@@ -1,5 +1,7 @@
 """Tests for the Profile CRUD API."""
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -111,3 +113,40 @@ def test_set_resume_path_nonexistent_profile(client, tmp_path):
     resume.write_bytes(b"fake pdf")
     resp = client.put("/api/profiles/99999/resume-path", json={"resume_path": str(resume)})
     assert resp.status_code == 404
+
+
+def test_upload_resume_valid(client, tmp_path):
+    """Upload a PDF file — saves it, updates profile.resume_path."""
+    resp = client.post("/api/profiles", json={"name": "Jane"})
+    pid = resp.json()["id"]
+
+    pdf_bytes = b"%PDF-1.4 fake pdf content"
+    resp2 = client.post(
+        f"/api/profiles/{pid}/resume",
+        files={"file": ("my_resume.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp2.status_code == 200
+    data = resp2.json()
+    assert data["resume_path"] is not None
+    assert "my_resume.pdf" in data["resume_path"]
+    assert os.path.isfile(data["resume_path"])
+
+
+def test_upload_resume_nonexistent_profile(client, tmp_path):
+    pdf_bytes = b"%PDF-1.4 fake"
+    resp = client.post(
+        "/api/profiles/99999/resume",
+        files={"file": ("resume.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 404
+
+
+def test_upload_resume_invalid_type(client):
+    resp = client.post("/api/profiles", json={"name": "Jane"})
+    pid = resp.json()["id"]
+    resp2 = client.post(
+        f"/api/profiles/{pid}/resume",
+        files={"file": ("hack.exe", b"MZ\x90\x00", "application/octet-stream")},
+    )
+    assert resp2.status_code == 400
+    assert "pdf" in resp2.json()["detail"].lower() or "docx" in resp2.json()["detail"].lower()
