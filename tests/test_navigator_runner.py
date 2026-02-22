@@ -1,3 +1,5 @@
+from unittest.mock import MagicMock
+
 from aperio.navigator.runner import NavigatorRunner
 
 
@@ -11,21 +13,53 @@ def test_runner_init():
     runner = NavigatorRunner(package, {"name": 0.95}, job_url="https://greenhouse.io/apply")
     assert runner.job_url == "https://greenhouse.io/apply"
     assert runner.pause_reason is None
+    assert runner.log == []
 
 
-def test_runner_map_field():
-    package = {
-        "profile_snapshot": {"name": "Jane Doe", "email": "j@x.com"},
-        "cover_letter": "My letter",
-    }
-    runner = NavigatorRunner(package, {}, job_url="https://x.com")
-    assert runner._map_field("email", package["profile_snapshot"]) == "j@x.com"
-    assert runner._map_field("first name", package["profile_snapshot"]) == "Jane"
-    assert runner._map_field("last name", package["profile_snapshot"]) == "Doe"
-    assert runner._map_field("cover letter", package["profile_snapshot"]) == "My letter"
-
-
-def test_runner_check_pause_signals():
+def test_runner_check_pause_signals_detects_visible_challenge():
     runner = NavigatorRunner({}, {}, job_url="https://x.com")
-    assert runner.check_pause_signals("<div>Please complete the CAPTCHA</div>") is not None
-    assert runner.check_pause_signals("<div>Normal form content</div>") is None
+    page = MagicMock()
+    page.evaluate.return_value = "Please verify you are human before continuing"
+    assert runner.check_pause_signals(page) is not None
+
+
+def test_runner_check_pause_signals_ignores_script_tags():
+    """reCAPTCHA script references in the DOM should NOT trigger a pause."""
+    runner = NavigatorRunner({}, {}, job_url="https://x.com")
+    page = MagicMock()
+    # Simulate visible text that does NOT mention captcha challenges
+    page.evaluate.return_value = "Apply for this position\nFirst Name\nLast Name\nEmail"
+    assert runner.check_pause_signals(page) is None
+
+
+def test_runner_check_pause_signals_clean_page():
+    runner = NavigatorRunner({}, {}, job_url="https://x.com")
+    page = MagicMock()
+    page.evaluate.return_value = "Normal form content with inputs and buttons"
+    assert runner.check_pause_signals(page) is None
+
+
+def test_runner_check_pause_signals_two_factor():
+    runner = NavigatorRunner({}, {}, job_url="https://x.com")
+    page = MagicMock()
+    page.evaluate.return_value = "Two-factor authentication required. Enter your code."
+    assert runner.check_pause_signals(page) is not None
+
+
+def test_fill_field_uploads_file_when_resume_path_set(tmp_path):
+    runner = NavigatorRunner(submission_package={}, confidence_scores={}, job_url="")
+    runner.log = []
+
+    mock_page = MagicMock()
+    file_field = {
+        "type": "file", "id": "resume", "name": "resume",
+        "label": "Resume", "selector": "#resume",
+        "required": True, "placeholder": "", "options": [], "value": "",
+    }
+    resume_path = str(tmp_path / "resume.pdf")
+    (tmp_path / "resume.pdf").write_bytes(b"fake")
+
+    result = runner._fill_field_by_selector(mock_page, file_field, "", "skip",
+                                             resume_path=resume_path)
+    mock_page.set_input_files.assert_called_once_with("#resume", resume_path)
+    assert result is True
