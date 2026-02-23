@@ -26,9 +26,9 @@ export interface LogEntry {
 
 /** Inbound messages from the server. */
 interface ServerMessage {
-  type: 'session_created' | 'frame' | 'log' | 'field' | 'status' | 'error'
+  type: 'session_created' | 'live_url' | 'session_reconnected' | 'log' | 'field' | 'status' | 'error'
   session_id?: string
-  data?: string        // base64 JPEG for 'frame'
+  url?: string          // live view URL for 'live_url'
   message?: string     // text for log / error / field
   status?: SessionStatus
 }
@@ -41,7 +41,7 @@ export function useSession() {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [status, setStatus] = useState<SessionStatus>('idle')
   const [logs, setLogs] = useState<LogEntry[]>([])
-  const [frame, setFrame] = useState<string | null>(null)
+  const [liveUrl, setLiveUrl] = useState<string | null>(null)
 
   const wsRef = useRef<WebSocket | null>(null)
 
@@ -73,7 +73,7 @@ export function useSession() {
 
     setStatus('connecting')
     setLogs([])
-    setFrame(null)
+    setLiveUrl(null)
     setSessionId(null)
 
     const ws = new WebSocket(wsUrl('/ws/session/new'))
@@ -99,8 +99,8 @@ export function useSession() {
           addLog('log', `Session created: ${msg.session_id ?? 'unknown'}`)
           break
 
-        case 'frame':
-          if (msg.data) setFrame(msg.data)
+        case 'live_url':
+          if (msg.url) setLiveUrl(msg.url)
           break
 
         case 'log':
@@ -178,7 +178,7 @@ export function useSession() {
     sessionId,
     status,
     logs,
-    frame,
+    liveUrl,
     connect,
     startSession,
     sendCorrection,

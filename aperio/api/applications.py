@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
-from aperio.database import Application, SessionLocal
+from aperio.database import Application, Job, SessionLocal
 
 router = APIRouter(prefix="/applications", tags=["applications"])
 
@@ -31,6 +31,18 @@ class ApplicationCreate(BaseModel):
     profile_id: int
 
 
+class JobSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    url: str
+    title: Optional[str] = None
+    company: Optional[str] = None
+    ats_type: Optional[str] = None
+    location: Optional[str] = None
+    remote_type: Optional[str] = None
+
+
 class ApplicationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -39,6 +51,7 @@ class ApplicationRead(BaseModel):
     profile_id: int
     status: str
     tracker_status: Optional[str] = None
+    job: Optional[JobSummary] = None
     submission_package_json: Optional[dict] = None
     resume_version: Optional[str] = None
     cover_letter_version: Optional[str] = None
@@ -77,21 +90,30 @@ def create_application(payload: ApplicationCreate, db: Session = Depends(get_db)
     return application
 
 
+def _with_job(application: Application, db: Session) -> dict:
+    """Attach job summary to an application for the response."""
+    data = {c.name: getattr(application, c.name) for c in Application.__table__.columns}
+    job = db.query(Job).filter(Job.id == application.job_id).first()
+    data["job"] = job
+    return data
+
+
 @router.get("", response_model=list[ApplicationRead])
 def list_applications(db: Session = Depends(get_db)):
-    """List all applications."""
-    return db.query(Application).all()
+    """List all applications with job details."""
+    apps = db.query(Application).order_by(Application.created_at.desc()).all()
+    return [_with_job(app, db) for app in apps]
 
 
 @router.get("/{app_id}", response_model=ApplicationRead)
 def get_application(app_id: int, db: Session = Depends(get_db)):
-    """Retrieve an application by ID."""
+    """Retrieve an application by ID with job details."""
     application = db.query(Application).filter(Application.id == app_id).first()
     if application is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Application not found"
         )
-    return application
+    return _with_job(application, db)
 
 
 @router.patch("/{app_id}", response_model=ApplicationRead)

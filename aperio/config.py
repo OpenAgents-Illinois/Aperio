@@ -17,8 +17,10 @@ class Settings(BaseSettings):
     confidence_threshold_block: float = 0.40
     tracker_interval_hours: int = 6
     resumes_dir: str = "./resumes"
+    browserbase_api_key: str = ""
+    browserbase_project_id: str = ""
     host: str = "127.0.0.1"
-    port: int = 3000
+    port: int = 3001
 
 
 settings = Settings()

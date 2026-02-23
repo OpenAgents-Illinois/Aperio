@@ -60,8 +60,9 @@ def test_full_application_flow():
     application = client.get(f"/api/applications/{app_id}").json()
     assert application["submission_package_json"]["resume"] == "Tailored resume for Software Engineer at Acme"
 
-    # 5. Approve
-    approved = client.post(f"/api/pipeline/{app_id}/approve", json={}).json()
+    # 5. Approve (mock Navigator so it doesn't launch a real browser)
+    with patch("aperio.api.pipeline.threading"):
+        approved = client.post(f"/api/pipeline/{app_id}/approve", json={}).json()
     assert approved["status"] == "submitted"
 
     # 6. Verify final status

@@ -1,6 +1,6 @@
 """Tests for the Pipeline API -- run and approve endpoints."""
 
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from fastapi.testclient import TestClient
 
@@ -26,6 +26,14 @@ MOCK_RESULT = {
     "requires_human_input": False,
     "resume_tailored": "tailored",
     "cover_letter": "letter",
+}
+
+MOCK_NAV_RESULT = {
+    "success": True,
+    "log": ["Launched browser", "Navigated", "Filled 3/5 fields"],
+    "pause_reason": None,
+    "fields_filled": 3,
+    "fields_total": 5,
 }
 
 
@@ -113,9 +121,13 @@ def test_approve_pipeline():
             json={"job_id": job["id"], "profile_id": profile["id"]},
         ).json()
 
-    resp = client.post(
-        f"/api/pipeline/{result['application_id']}/approve", json={}
-    )
+    with patch("aperio.api.pipeline.NavigatorRunner") as MockNav:
+        MockNav.return_value.run.return_value = MOCK_NAV_RESULT
+        with patch("aperio.api.pipeline.threading"):
+            resp = client.post(
+                f"/api/pipeline/{result['application_id']}/approve", json={}
+            )
+
     assert resp.status_code == 200
     assert resp.json()["status"] == "submitted"
 
@@ -136,10 +148,14 @@ def test_approve_with_overrides():
         ).json()
 
     overrides = {"resume_tailored": "manually edited resume"}
-    resp = client.post(
-        f"/api/pipeline/{result['application_id']}/approve",
-        json=overrides,
-    )
+    with patch("aperio.api.pipeline.NavigatorRunner") as MockNav:
+        MockNav.return_value.run.return_value = MOCK_NAV_RESULT
+        with patch("aperio.api.pipeline.threading"):
+            resp = client.post(
+                f"/api/pipeline/{result['application_id']}/approve",
+                json=overrides,
+            )
+
     assert resp.status_code == 200
     assert resp.json()["status"] == "submitted"
     assert resp.json()["application_id"] == result["application_id"]

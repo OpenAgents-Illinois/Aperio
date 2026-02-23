@@ -79,12 +79,21 @@ def run(payload: RunRequest, db: Session = Depends(get_db)):
         "education_json": profile.education_json,
         "preferences_json": profile.preferences_json,
         "resume_path": profile.resume_path or "",
+        "additional_info": profile.additional_info or "",
     }
 
     try:
         result = run_pipeline(
             job_url=job.url, profile=profile_dict, run_id=run_id
         )
+
+        # Write extracted title/company back to the Job record
+        jd_parsed = result.get("jd_parsed", {})
+        if jd_parsed.get("title") and not job.title:
+            job.title = jd_parsed["title"]
+        if jd_parsed.get("company") and not job.company:
+            job.company = jd_parsed["company"]
+
         application.status = "previewing"
         application.submission_package_json = result.get(
             "submission_package", {}
@@ -149,6 +158,7 @@ def approve(
             "location": profile.location,
             "linkedin_url": profile.linkedin_url,
             "resume_path": profile.resume_path or "",
+            "additional_info": profile.additional_info or "",
         }
 
     # Mark as submitted immediately so the UI updates

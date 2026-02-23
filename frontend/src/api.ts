@@ -3,6 +3,7 @@ import axios from 'axios'
 const api = axios.create({ baseURL: '/api' })
 
 export const profilesApi = {
+  list: () => api.get('/profiles').then(r => r.data) as Promise<any[]>,
   create: (data: any) => api.post('/profiles', data).then(r => r.data),
   get: (id: number) => api.get(`/profiles/${id}`).then(r => r.data),
   update: (id: number, data: any) => api.put(`/profiles/${id}`, data).then(r => r.data),
@@ -31,4 +32,10 @@ export const pipelineApi = {
 
 export const jobsApi = {
   create: (url: string) => api.post('/jobs', { url }).then(r => r.data),
+}
+
+export const settingsApi = {
+  get: () => api.get('/settings').then(r => r.data),
+  update: (data: { openai_api_key?: string; confidence_threshold_warn?: number; confidence_threshold_block?: number }) =>
+    api.post('/settings', data).then(r => r.data),
 }

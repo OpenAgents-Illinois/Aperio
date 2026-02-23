@@ -55,6 +55,7 @@ class Profile(Base):
     certifications_json = Column(JSON, default=list)
     preferences_json = Column(JSON, default=dict)
     resume_path = Column(String, nullable=True)
+    additional_info = Column(Text, nullable=True)
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 

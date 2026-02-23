@@ -171,7 +171,7 @@ def test_ws_start_creates_job_and_runs_pipeline():
     pid = profile.id
     db.close()
 
-    with patch("aperio.api.ws.run_pipeline") as mock_pipeline, \
+    with patch("aperio.agents.graph.run_pipeline") as mock_pipeline, \
          patch("aperio.api.ws.NavigatorRunner") as MockNavRunner:
 
         mock_pipeline.return_value = {

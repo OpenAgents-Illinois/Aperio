@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from aperio.agents.graph import run_pipeline
 from aperio.database import Application, Job, Profile, SessionLocal
 from aperio.navigator.runner import NavigatorRunner
 from aperio.session_manager import session_manager
+
+_USE_DUMMY = os.environ.get("APERIO_DUMMY_LLM", "0") == "1"
 
 logger = logging.getLogger(__name__)
 
@@ -96,11 +98,22 @@ def run_session(session_id: str, url: str, profile_id: int, loop) -> None:
             "education_json": profile.education_json,
             "preferences_json": profile.preferences_json,
             "resume_path": profile.resume_path or "",
+            "additional_info": profile.additional_info or "",
         }
 
         # ---- Phase 1: Agent pipeline -----------------------------------------
         send({"type": "log", "message": "Starting agent pipeline..."})
-        result = run_pipeline(job_url=url, profile=profile_dict, run_id=session_id)
+        if _USE_DUMMY:
+            result = {
+                "submission_package": {"resume": "I have read this input", "cover_letter": "I have read this input"},
+                "confidence_scores": {},
+                "resume_tailored": "I have read this input",
+                "cover_letter": "I have read this input",
+            }
+            send({"type": "log", "message": "[DUMMY] Skipped LLM pipeline"})
+        else:
+            from aperio.agents.graph import run_pipeline
+            result = run_pipeline(job_url=url, profile=profile_dict, run_id=session_id)
 
         application.status = "navigating"
         application.submission_package_json = result.get("submission_package", {})
@@ -118,7 +131,7 @@ def run_session(session_id: str, url: str, profile_id: int, loop) -> None:
             submission_package=pkg,
             confidence_scores=dict(application.confidence_report_json or {}),
             job_url=url,
-            on_frame=lambda data: send({"type": "frame", "data": data}),
+            on_live_url=lambda u: send({"type": "live_url", "url": u}),
             on_log=lambda msg: send({"type": "log", "message": msg}),
             get_correction=lambda: session_manager.pop_correction(session_id),
         )
